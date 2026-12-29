@@ -1,0 +1,108 @@
+#!/bin/sh
+# Bloqueia dados brutos, bancos, design/ e JSON inválido.
+# Uso: scripts/pre-commit [--history]
+
+# No Windows, "python3" pode ser só o atalho da Microsoft Store: testa antes de usar.
+for PY in python3 python py; do
+    "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1 && break
+    PY=
+done
+if [ -z "$PY" ]; then
+    echo "pre-commit: Python 3.8+ não encontrado; commit bloqueado." >&2
+    exit 1
+fi
+
+exec "$PY" -I -X utf8 - "$@" <<'PYTHON'
+import json
+import math
+import os
+import subprocess
+import sys
+
+BLOCKED_EXTENSIONS = (".csv", ".zip", ".gz", ".parquet", ".7z", ".db", ".sqlite", ".sqlite3")
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], capture_output=True)
+    if result.returncode != 0:
+        sys.exit("pre-commit: falha em 'git %s': %s"
+                 % (" ".join(args), result.stderr.decode("utf-8", "replace").strip()))
+    return result.stdout
+
+
+def paths(output):
+    names = (item.lstrip(b"\n") for item in output.split(b"\0"))
+    return sorted({name.decode("utf-8", "surrogateescape") for name in names if name})
+
+
+def path_problem(path):
+    lower = path.lower()
+    folders = lower.split("/")[:-1]
+    if "design" in folders:
+        return "arquivo em design/ (material de referência, não versionar)"
+    if ("data", "raw") in zip(folders, folders[1:]):
+        return "arquivo em data/raw/ (dados brutos)"
+    if lower.endswith(BLOCKED_EXTENSIONS):
+        return "extensão de dados brutos ou banco (%s)" % os.path.splitext(lower)[1]
+    return None
+
+
+def reject_constant(token):
+    raise ValueError("token não padrão %s" % token)
+
+
+def finite_float(token):
+    value = float(token)
+    if math.isinf(value):
+        raise ValueError("número fora do intervalo %s" % token)
+    return value
+
+
+def json_problem(path):
+    # Valida o conteúdo do índice (o que será commitado), não o do disco.
+    data = git("cat-file", "blob", ":0:" + path)
+    try:
+        json.loads(data.decode("utf-8"), parse_constant=reject_constant, parse_float=finite_float)
+    except (ValueError, RecursionError) as error:
+        return "JSON inválido: %s" % error
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["--history"]):
+        sys.exit("uso: scripts/pre-commit [--history]")
+    os.chdir(git("rev-parse", "--show-toplevel").decode("utf-8").rstrip("\n"))
+
+    if args:
+        files = paths(git("ls-files", "-z"))
+        past = paths(git("log", "--all", "-m", "--no-renames", "--diff-filter=ACMT",
+                         "--name-only", "--format=", "-z"))
+    else:
+        # --no-renames: um arquivo renomeado aparece como "A" e não escapa do filtro.
+        files = paths(git("diff", "--cached", "--name-only", "--no-renames",
+                          "--diff-filter=ACM", "-z"))
+        past = []
+
+    problems = []
+    for path in files:
+        reason = path_problem(path)
+        if reason is None and path.lower().endswith(".json"):
+            reason = json_problem(path)
+        if reason:
+            problems.append((path, reason))
+    for path in past:
+        reason = path_problem(path)
+        if reason and path not in files:
+            problems.append((path, "no histórico: " + reason))
+
+    if problems:
+        print("pre-commit: BLOQUEADO", file=sys.stderr)
+        for path, reason in problems:
+            safe = path.encode("utf-8", "backslashreplace").decode("utf-8")
+            print("  - %s: %s" % (safe, reason), file=sys.stderr)
+        sys.exit(1)
+
+
+main()
+PYTHON

@@ -1,0 +1,13 @@
+design/
+data/raw/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+*.zip
+*.gz
+*.parquet
+*.7z
+.env
+__pycache__/
+.DS_Store
