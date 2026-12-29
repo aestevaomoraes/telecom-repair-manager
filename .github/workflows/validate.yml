@@ -48,6 +48,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Só na cópia do runner: cada publicação ganha um cache próprio.
+      - name: Versionar o cache com o commit
+        run: |
+          cache="trm-cache-${GITHUB_SHA::7}"
+          sed -i "s/^const CACHE = .*/const CACHE = '$cache';/" docs/service-worker.js
+          grep -Fx "const CACHE = '$cache';" docs/service-worker.js
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
