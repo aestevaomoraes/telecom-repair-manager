@@ -15,8 +15,8 @@ MTTR e ativos reincidentes. MTBF fica para evolução futura.
 
 ## Banco de dados
 - `schema.sql` é o contrato.
-- Base semente sintética gerada por `scripts/seed_db.py`: ~80–120 tickets dos últimos
-  90 dias, sem IPs reais nem dados pessoais.
+- Base semente sintética gerada por `scripts/seed_db.py`: ~1.000 tickets em 12 meses
+  (jan–dez/2026), sem IPs reais nem dados pessoais.
 - Executar `PRAGMA foreign_keys = ON;` sempre que o banco for aberto ou restaurado.
 
 ## Interface

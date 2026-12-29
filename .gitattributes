@@ -1,1 +1,2 @@
 scripts/pre-commit text eol=lf
+*.sql text eol=lf
