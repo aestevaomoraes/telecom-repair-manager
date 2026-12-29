@@ -40,7 +40,7 @@ export function assertTransition(fromStatus, toStatus) {
 }
 
 // Mesmo formato exigido pelo schema.sql: UTC sem milissegundos.
-function isSchemaTimestamp(value) {
+export function isSchemaTimestamp(value) {
   if (typeof value !== 'string') return false;
   const time = Date.parse(value);
   return !Number.isNaN(time) && new Date(time).toISOString() === value.replace(/Z$/, '.000Z');
