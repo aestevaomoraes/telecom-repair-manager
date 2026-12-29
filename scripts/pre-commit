@@ -1,5 +1,5 @@
 #!/bin/sh
-# Bloqueia dados brutos, bancos, design/ e JSON inválido.
+# Bloqueia dados brutos, bancos, design/, segredos e JSON inválido.
 # Uso: scripts/pre-commit [--history]
 
 # No Windows, "python3" pode ser só o atalho da Microsoft Store: testa antes de usar.
@@ -16,14 +16,25 @@ exec "$PY" -I -X utf8 - "$@" <<'PYTHON'
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
 BLOCKED_EXTENSIONS = (".csv", ".zip", ".gz", ".parquet", ".7z", ".db", ".sqlite", ".sqlite3")
+ENV_EXAMPLES = (".env.example", ".env.sample", ".env.template")
+
+# Só formatos inconfundíveis; o valor encontrado nunca é impresso.
+SECRETS = (
+    ("chave privada", rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----"),
+    ("token do GitHub (ghp_)", rb"ghp_[A-Za-z0-9]{20,}"),
+    ("token do GitHub (github_pat_)", rb"github_pat_[A-Za-z0-9_]{20,}"),
+    ("chave de API (sk-)", rb"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"),
+    ("chave de acesso AWS (AKIA)", rb"(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"),
+)
 
 
-def git(*args):
-    result = subprocess.run(["git", *args], capture_output=True)
+def git(*args, stdin=None):
+    result = subprocess.run(["git", *args], input=stdin, capture_output=True)
     if result.returncode != 0:
         sys.exit("pre-commit: falha em 'git %s': %s"
                  % (" ".join(args), result.stderr.decode("utf-8", "replace").strip()))
@@ -38,6 +49,9 @@ def paths(output):
 def path_problem(path):
     lower = path.lower()
     folders = lower.split("/")[:-1]
+    name = lower.rsplit("/", 1)[-1]
+    if (name == ".env" or name.startswith(".env.")) and name not in ENV_EXAMPLES:
+        return "arquivo de variáveis de ambiente (.env)"
     if "design" in folders:
         return "arquivo em design/ (material de referência, não versionar)"
     if ("data", "raw") in zip(folders, folders[1:]):
@@ -68,6 +82,62 @@ def json_problem(path):
     return None
 
 
+def secret_problem(data):
+    found = [label for label, pattern in SECRETS if re.search(pattern, data)]
+    return "possível segredo: %s" % ", ".join(found) if found else None
+
+
+def index_blobs(files):
+    # "modo sha estágio\tcaminho"; submódulos (160000) não têm conteúdo aqui.
+    blobs = []
+    wanted = set(files)
+    for entry in git("ls-files", "-s", "-z").split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        mode, sha, _ = meta.split()
+        path = name.decode("utf-8", "surrogateescape")
+        if mode != b"160000" and path in wanted:
+            blobs.append((sha, path))
+    return blobs
+
+
+def history_blobs():
+    tokens = git("log", "--all", "-m", "--no-renames", "--diff-filter=ACMT",
+                 "--raw", "--no-abbrev", "--format=", "-z").split(b"\0")
+    blobs = []
+    meta = None
+    for token in tokens:
+        token = token.lstrip(b"\n")
+        if meta is None:
+            if token.startswith(b":"):
+                meta = token.split()
+        else:
+            if meta[1] != b"160000":
+                blobs.append((meta[3], token.decode("utf-8", "surrogateescape")))
+            meta = None
+    return blobs
+
+
+def secret_problems(blobs):
+    paths_by_sha = {}
+    for sha, path in blobs:
+        paths_by_sha.setdefault(sha, set()).add(path)
+    if not paths_by_sha:
+        return []
+    shas = list(paths_by_sha)
+    output = git("cat-file", "--batch", stdin=b"".join(sha + b"\n" for sha in shas))
+    problems, offset = [], 0
+    for sha in shas:
+        end = output.index(b"\n", offset)
+        size = int(output[offset:end].split()[2])
+        reason = secret_problem(output[end + 1:end + 1 + size])
+        offset = end + 1 + size + 1
+        if reason:
+            problems.extend((path, reason) for path in sorted(paths_by_sha[sha]))
+    return problems
+
+
 def main():
     args = sys.argv[1:]
     if args not in ([], ["--history"]):
@@ -81,7 +151,7 @@ def main():
     else:
         # --no-renames: um arquivo renomeado aparece como "A" e não escapa do filtro.
         files = paths(git("diff", "--cached", "--name-only", "--no-renames",
-                          "--diff-filter=ACM", "-z"))
+                          "--diff-filter=ACMT", "-z"))
         past = []
 
     problems = []
@@ -95,6 +165,11 @@ def main():
         reason = path_problem(path)
         if reason and path not in files:
             problems.append((path, "no histórico: " + reason))
+
+    blobs = index_blobs(files)
+    if args:
+        blobs += history_blobs()
+    problems.extend(secret_problems(blobs))
 
     if problems:
         print("pre-commit: BLOQUEADO", file=sys.stderr)

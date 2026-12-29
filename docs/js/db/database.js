@@ -44,11 +44,13 @@ export async function openDatabase({
   let savedBytes;
   let revision = 0;
   let stale = false;
+  let opening = true;
   let queue = Promise.resolve();
 
   // Outra aba salvou: esta passa a recusar gravações até ser recarregada.
   function setStale() {
-    if (stale) return;
+    // Na abertura, perder a corrida para outra aba se resolve adotando a base dela.
+    if (stale || opening) return;
     stale = true;
     onStale();
   }
@@ -181,10 +183,10 @@ export async function openDatabase({
       if (!(error instanceof StaleDataError)) throw error;
       // Outra aba criou a base ao mesmo tempo: usa a dela.
       db.close();
-      stale = false;
       adopt(await storage.load());
     }
   }
+  opening = false;
 
   const validated = async (bytes) => openBackup(SQL, bytes, await loadText('schema.sql'));
 

@@ -65,15 +65,42 @@ describe('restauração de backup', () => {
     assert.equal(count((await open(target.storage)).store), 1001);
   });
 
+  it('aceita o banco depois de usar todo o fluxo do app', async () => {
+    const source = await open();
+    const { store } = source;
+    const solved = await store.openTicket(newTicket);
+    await store.addRepair({ ticketId: solved, tecnicoId: 1, acao: 'Troca', iniciadoEm: store.get('SELECT aberto_em AS a FROM tickets WHERE id = ?', [solved]).a });
+    for (const status of ['em_reparo', 'resolvido', 'em_reparo', 'resolvido', 'fechado']) {
+      await store.changeStatus(solved, status);
+    }
+    await store.changeStatus(await store.openTicket(newTicket), 'cancelado');
+    assert.equal((await (await open()).store.inspectBackup(store.exportBytes())).tickets, 1002);
+  });
+
   const rejected = [
     ['arquivo que não é SQLite', () => new TextEncoder().encode('isto não é um banco'), /não é um banco SQLite/],
-    ['arquivo truncado', () => seedBytes.slice(0, 3000), /./],
+    ['arquivo truncado', () => seedBytes.slice(0, 3000), /^Error: O arquivo está corrompido\.$/],
     ['tabela ausente', () => tampered('DROP TABLE materiais'), /Faltam no arquivo: .*materiais/],
     ['gatilho extra', () => tampered('CREATE TRIGGER x AFTER INSERT ON pops BEGIN DELETE FROM tickets; END'), /não previstos/],
     ['coluna extra', () => tampered('ALTER TABLE pops ADD COLUMN extra TEXT'), /diferente do contrato/],
     ['versão diferente', () => tampered('PRAGMA user_version = 9'), /Versão/],
     ['chave estrangeira órfã', () => tampered('PRAGMA foreign_keys = OFF; UPDATE reparos SET ticket_id = 999999 WHERE id = 1'), /relacionamento/],
     ['CHECK violado', () => tampered("PRAGMA ignore_check_constraints = ON; UPDATE pops SET tipo = 'x' WHERE id = 1"), /corrompido ou tem dados fora/],
+    // Adulterações apontadas pela revisão independente (A01).
+    ['ticket sem histórico', () => tampered('DELETE FROM ticket_historico WHERE ticket_id = 1'), /não tem histórico/],
+    ['SLA de 9999 horas', () => tampered('UPDATE tickets SET sla_horas = 9999 WHERE id = 1'), /SLA fora da faixa/],
+    ['reparo antes da abertura', () => tampered("UPDATE reparos SET iniciado_em = '2020-01-01T00:00:00Z' WHERE id = 1"), /antes da abertura/],
+    ['cancelamento sem histórico correspondente', () => tampered(
+      "UPDATE tickets SET status = 'cancelado', resolvido_em = NULL, fechado_em = NULL WHERE id = (SELECT min(id) FROM tickets WHERE status = 'fechado')",
+    ), /status diferente do último registro/],
+    ['cancelamento de ticket já fechado', () => tampered(`
+      INSERT INTO ticket_historico (ticket_id, status_anterior, status_novo, alterado_em)
+        SELECT id, 'fechado', 'cancelado', atualizado_em FROM tickets WHERE status = 'fechado' ORDER BY id LIMIT 1;
+      UPDATE tickets SET status = 'cancelado', resolvido_em = NULL, fechado_em = NULL
+        WHERE id = (SELECT min(id) FROM tickets WHERE status = 'fechado')`), /transição de status inválida/],
+    ['data de resolução divergente', () => tampered(
+      "UPDATE tickets SET resolvido_em = aberto_em WHERE id = (SELECT min(id) FROM tickets WHERE status = 'resolvido')",
+    ), /data de resolução/],
   ];
   for (const [name, make, message] of rejected) {
     it(`recusa ${name} sem tocar no banco atual`, async () => {
@@ -117,9 +144,12 @@ describe('abas simultâneas', () => {
 
   it('duas abas criando a base ao mesmo tempo ficam com a mesma', async () => {
     const storage = memoryStorage();
-    const [a, b] = await Promise.all([open(storage), open(storage)]);
+    let warned = 0;
+    const onStale = () => warned++;
+    const [a, b] = await Promise.all([open(storage, { onStale }), open(storage, { onStale })]);
     assert.equal(storage.current, 1);
     assert.equal(a.store.isStale() || b.store.isStale(), false);
+    assert.equal(warned, 0, 'o aviso de aba desatualizada não pode aparecer na abertura');
     assert.equal(count(b.store), 1000);
   });
 });
@@ -164,3 +194,55 @@ describe('PWA', () => {
     assert.doesNotMatch(await loadText('index.html'), /(href|src)="\//);
   });
 });
+
+describe('service worker', () => {
+  const ORIGIN = 'https://exemplo.invalid/app/';
+
+  async function load({ fetch, cached = {}, names = [] }) {
+    const handlers = {};
+    const deleted = [];
+    let opened;
+    const self = {
+      registration: { scope: ORIGIN },
+      clients: { claim: async () => {} },
+      addEventListener: (type, handler) => (handlers[type] = handler),
+    };
+    const caches = {
+      keys: async () => names,
+      delete: async (name) => deleted.push(name),
+      open: async (name) => {
+        opened = name;
+        return { match: async (request) => cached[request.url ?? request], put: async () => {} };
+      },
+    };
+    new Function('self', 'caches', 'fetch', await loadText('service-worker.js'))(self, caches, fetch);
+    const dispatch = async (type, event = {}) => {
+      let result;
+      handlers[type]({ ...event, waitUntil: (p) => (result = p), respondWith: (p) => (result = p) });
+      return result;
+    };
+    const get = (file) => dispatch('fetch', { request: { method: 'GET', url: ORIGIN + file } });
+    return { dispatch, get, deleted, opened: () => opened };
+  }
+
+  const unavailable = async () => new Response('fora', { status: 503 });
+
+  it('resposta 503 cai na cópia guardada', async () => {
+    const worker = await load({ fetch: unavailable, cached: { [`${ORIGIN}js/app.js`]: new Response('guardado') } });
+    assert.equal(await (await worker.get('js/app.js')).text(), 'guardado');
+  });
+
+  it('sem cópia guardada, devolve a própria resposta', async () => {
+    const worker = await load({ fetch: unavailable });
+    assert.equal((await worker.get('js/app.js')).status, 503);
+  });
+
+  it('o cache é versionado e a ativação apaga só os antigos deste app', async () => {
+    const worker = await load({ fetch: unavailable, names: ['trm-v1', 'trm-cache-v1.0.0', 'trm-cache-v1.0.1', 'outro-app'] });
+    await worker.dispatch('activate');
+    assert.deepEqual(worker.deleted, ['trm-v1', 'trm-cache-v1.0.0']);
+    await worker.get('index.html');
+    assert.equal(worker.opened(), 'trm-cache-v1.0.1');
+  });
+});
+

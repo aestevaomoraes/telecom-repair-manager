@@ -3,7 +3,8 @@
 // Os dados do usuário ficam no IndexedDB e não passam por aqui.
 
 const PREFIX = 'trm-';
-const CACHE = `${PREFIX}v1`;
+// Mude a versão a cada publicação que altere os arquivos abaixo.
+const CACHE = `${PREFIX}cache-v1.0.1`;
 const FILES = [
   './',
   './index.html',
@@ -54,17 +55,22 @@ self.addEventListener('activate', (event) => {
 
 async function networkFirst(request) {
   const cache = await caches.open(CACHE);
+  const fromCache = async () =>
+    (await cache.match(request, { ignoreSearch: true })) ??
+    (request.mode === 'navigate' ? await cache.match('./index.html') : undefined);
+  let response;
   try {
-    const response = await fetch(request, { cache: 'no-cache' });
-    if (response.ok) await cache.put(request, response.clone());
-    return response;
+    response = await fetch(request, { cache: 'no-cache' });
   } catch (error) {
-    const cached =
-      (await cache.match(request, { ignoreSearch: true })) ??
-      (request.mode === 'navigate' ? await cache.match('./index.html') : undefined);
+    const cached = await fromCache();
     if (cached) return cached;
     throw error;
   }
+  // Servidor com problema (503 etc.): a cópia guardada vale mais que o erro.
+  if (!response.ok) return (await fromCache()) ?? response;
+  // Falha ao guardar (cota) não pode derrubar uma resposta boa.
+  await cache.put(request, response.clone()).catch(() => {});
+  return response;
 }
 
 self.addEventListener('fetch', (event) => {
