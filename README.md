@@ -3,7 +3,7 @@
 Aplicação web **local-first**, sem backend, para gestão de falhas, tickets, reparos, POPs,
 ativos e técnicos em telecomunicações. O banco é um SQLite que roda e fica no próprio navegador.
 
-**Demo (GitHub Pages, ainda não publicada):** <https://aestevaomoraes.github.io/telecom-repair-manager/>
+**Demo (GitHub Pages):** <https://aestevaomoraes.github.io/telecom-repair-manager/>
 
 > Todos os dados são sintéticos: POPs, equipamentos e técnicos são fictícios, sem IPs reais
 > nem dados pessoais.
