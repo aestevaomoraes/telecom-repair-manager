@@ -13,6 +13,11 @@ const FAKE = 'A1b2'.repeat(10);
 const SECRETS = {
   'chave privada': ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' '),
   'token ghp_': `ghp${'_'}${FAKE}`,
+  'token gho_': `gho${'_'}${FAKE}`,
+  'token ghu_': `ghu${'_'}${FAKE}`,
+  'token ghs_': `ghs${'_'}${FAKE}`,
+  'token ghr_': `ghr${'_'}${FAKE}`,
+  'token ghs_ longo': `ghs${'_'}12345_${FAKE}`,
   'token github_pat_': `github${'_pat_'}${FAKE}`,
   'chave sk-': `key = "sk${'-'}proj-${FAKE}"`,
   'chave AKIA': `AK${'IA'}ABCDEFGHIJKLMNOP`,

@@ -1,10 +1,11 @@
-// Abre o app sem rede. Estratégia "rede primeiro": online, sempre a versão
-// publicada; offline, a cópia guardada. Assim não há arquivos de versões misturadas.
+// Abre o app sem rede. Estratégia "cache primeiro": os arquivos de uma versão são
+// baixados juntos na instalação e servidos juntos, sem atualização um a um.
+// Toda publicação que altere os arquivos abaixo precisa mudar a versão do cache;
+// sem isso, quem já acessou continua na versão antiga.
 // Os dados do usuário ficam no IndexedDB e não passam por aqui.
 
 const PREFIX = 'trm-';
-// Mude a versão a cada publicação que altere os arquivos abaixo.
-const CACHE = `${PREFIX}cache-v1.0.1`;
+const CACHE = `${PREFIX}cache-v1.0.2`;
 const FILES = [
   './',
   './index.html',
@@ -34,12 +35,13 @@ const FILES = [
   './vendor/sql-wasm.wasm',
 ];
 
+// Sem skipWaiting: a versão nova só assume depois que as abas da antiga fecham.
+// addAll é tudo ou nada: se um arquivo falhar, a versão atual continua valendo.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: 'reload' }))))
-      .then(() => self.skipWaiting()),
+      .then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: 'reload' })))),
   );
 });
 
@@ -53,29 +55,25 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-async function networkFirst(request) {
+// Nunca grava no cache aqui: só a instalação o preenche.
+async function cacheFirst(request) {
   const cache = await caches.open(CACHE);
-  const fromCache = async () =>
-    (await cache.match(request, { ignoreSearch: true })) ??
-    (request.mode === 'navigate' ? await cache.match('./index.html') : undefined);
-  let response;
+  const cached = await cache.match(request, { ignoreSearch: true });
+  if (cached) return cached;
+  const appShell = () => (request.mode === 'navigate' ? cache.match('./index.html') : undefined);
   try {
-    response = await fetch(request, { cache: 'no-cache' });
+    const response = await fetch(request);
+    return response.ok ? response : ((await appShell()) ?? response);
   } catch (error) {
-    const cached = await fromCache();
-    if (cached) return cached;
+    const fallback = await appShell();
+    if (fallback) return fallback;
     throw error;
   }
-  // Servidor com problema (503 etc.): a cópia guardada vale mais que o erro.
-  if (!response.ok) return (await fromCache()) ?? response;
-  // Falha ao guardar (cota) não pode derrubar uma resposta boa.
-  await cache.put(request, response.clone()).catch(() => {});
-  return response;
 }
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method === 'GET' && request.url.startsWith(self.registration.scope)) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(cacheFirst(request));
   }
 });

@@ -88,7 +88,10 @@ describe('restauração de backup', () => {
     ['CHECK violado', () => tampered("PRAGMA ignore_check_constraints = ON; UPDATE pops SET tipo = 'x' WHERE id = 1"), /corrompido ou tem dados fora/],
     // Adulterações apontadas pela revisão independente (A01).
     ['ticket sem histórico', () => tampered('DELETE FROM ticket_historico WHERE ticket_id = 1'), /não tem histórico/],
-    ['SLA de 9999 horas', () => tampered('UPDATE tickets SET sla_horas = 9999 WHERE id = 1'), /SLA fora da faixa/],
+    ['SLA de 9999 horas', () => tampered('UPDATE tickets SET sla_horas = 9999 WHERE id = 1'), /SLA de 9999 h/],
+    ...[1, 720].map((hours) => [`severidade media com SLA de ${hours} h`, () => tampered(
+      `UPDATE tickets SET sla_horas = ${hours} WHERE id = (SELECT min(id) FROM tickets WHERE severidade = 'media')`,
+    ), new RegExp(`SLA de ${hours} h, diferente das 24 h`)]),
     ['reparo antes da abertura', () => tampered("UPDATE reparos SET iniciado_em = '2020-01-01T00:00:00Z' WHERE id = 1"), /antes da abertura/],
     ['cancelamento sem histórico correspondente', () => tampered(
       "UPDATE tickets SET status = 'cancelado', resolvido_em = NULL, fechado_em = NULL WHERE id = (SELECT min(id) FROM tickets WHERE status = 'fechado')",
@@ -198,51 +201,80 @@ describe('PWA', () => {
 describe('service worker', () => {
   const ORIGIN = 'https://exemplo.invalid/app/';
 
-  async function load({ fetch, cached = {}, names = [] }) {
+  async function load({ fetch = async () => assert.fail('não deveria ir à rede'), cached = {}, names = [] } = {}) {
     const handlers = {};
-    const deleted = [];
-    let opened;
+    const seen = { deleted: [], added: [], written: 0, skipped: 0 };
     const self = {
       registration: { scope: ORIGIN },
       clients: { claim: async () => {} },
+      skipWaiting: async () => seen.skipped++,
       addEventListener: (type, handler) => (handlers[type] = handler),
     };
     const caches = {
       keys: async () => names,
-      delete: async (name) => deleted.push(name),
+      delete: async (name) => seen.deleted.push(name),
       open: async (name) => {
-        opened = name;
-        return { match: async (request) => cached[request.url ?? request], put: async () => {} };
+        seen.opened = name;
+        return {
+          match: async (request) => cached[request.url ?? request]?.clone(),
+          put: async () => seen.written++,
+          addAll: async (requests) => seen.added.push(...requests),
+        };
       },
     };
-    new Function('self', 'caches', 'fetch', await loadText('service-worker.js'))(self, caches, fetch);
+    // No navegador, os caminhos relativos se resolvem pelo endereço do worker.
+    class LocalRequest {
+      constructor(file, init) {
+        Object.assign(this, { url: new URL(file, ORIGIN).href, ...init });
+      }
+    }
+    new Function('self', 'caches', 'fetch', 'Request', await loadText('service-worker.js'))(self, caches, fetch, LocalRequest);
     const dispatch = async (type, event = {}) => {
       let result;
       handlers[type]({ ...event, waitUntil: (p) => (result = p), respondWith: (p) => (result = p) });
       return result;
     };
-    const get = (file) => dispatch('fetch', { request: { method: 'GET', url: ORIGIN + file } });
-    return { dispatch, get, deleted, opened: () => opened };
+    const get = (file, mode = 'cors') => dispatch('fetch', { request: { method: 'GET', url: ORIGIN + file, mode } });
+    return { dispatch, get, seen };
   }
 
+  const stored = (file, body) => ({ [file.startsWith('./') ? file : ORIGIN + file]: new Response(body) });
   const unavailable = async () => new Response('fora', { status: 503 });
+  const offline = async () => {
+    throw new TypeError('sem rede');
+  };
 
-  it('resposta 503 cai na cópia guardada', async () => {
-    const worker = await load({ fetch: unavailable, cached: { [`${ORIGIN}js/app.js`]: new Response('guardado') } });
+  it('a instalação guarda todos os arquivos juntos e não toma o lugar da versão aberta', async () => {
+    const worker = await load();
+    await worker.dispatch('install');
+    assert.equal(worker.seen.opened, 'trm-cache-v1.0.2');
+    assert.equal(worker.seen.added.length, 26);
+    assert.ok(worker.seen.added.every((request) => request.cache === 'reload'));
+    assert.equal(worker.seen.skipped, 0);
+  });
+
+  it('serve o arquivo da versão instalada sem ir à rede nem atualizar o cache', async () => {
+    const worker = await load({ cached: stored('js/app.js', 'guardado') });
     assert.equal(await (await worker.get('js/app.js')).text(), 'guardado');
+    assert.equal(worker.seen.written, 0);
   });
 
-  it('sem cópia guardada, devolve a própria resposta', async () => {
+  it('fora da lista, devolve a resposta da rede sem guardar', async () => {
     const worker = await load({ fetch: unavailable });
-    assert.equal((await worker.get('js/app.js')).status, 503);
+    assert.equal((await worker.get('outro.txt')).status, 503);
+    assert.equal(worker.seen.written, 0);
   });
 
-  it('o cache é versionado e a ativação apaga só os antigos deste app', async () => {
-    const worker = await load({ fetch: unavailable, names: ['trm-v1', 'trm-cache-v1.0.0', 'trm-cache-v1.0.1', 'outro-app'] });
+  it('navegação desconhecida cai na página guardada, offline ou com 503', async () => {
+    for (const fetch of [offline, unavailable]) {
+      const worker = await load({ fetch, cached: stored('./index.html', 'app') });
+      assert.equal(await (await worker.get('qualquer', 'navigate')).text(), 'app');
+    }
+  });
+
+  it('a ativação apaga só os caches antigos deste app', async () => {
+    const worker = await load({ names: ['trm-v1', 'trm-cache-v1.0.1', 'trm-cache-v1.0.2', 'outro-app'] });
     await worker.dispatch('activate');
-    assert.deepEqual(worker.deleted, ['trm-v1', 'trm-cache-v1.0.0']);
-    await worker.get('index.html');
-    assert.equal(worker.opened(), 'trm-cache-v1.0.1');
+    assert.deepEqual(worker.seen.deleted, ['trm-v1', 'trm-cache-v1.0.1']);
   });
 });
-

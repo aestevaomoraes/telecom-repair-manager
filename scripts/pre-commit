@@ -26,7 +26,8 @@ ENV_EXAMPLES = (".env.example", ".env.sample", ".env.template")
 # Só formatos inconfundíveis; o valor encontrado nunca é impresso.
 SECRETS = (
     ("chave privada", rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----"),
-    ("token do GitHub (ghp_)", rb"ghp_[A-Za-z0-9]{20,}"),
+    # ghp, gho, ghu, ghs e ghr; o "_" interno cobre o formato longo de ghs.
+    ("token do GitHub", rb"gh[pousr]_[A-Za-z0-9_]{20,}"),
     ("token do GitHub (github_pat_)", rb"github_pat_[A-Za-z0-9_]{20,}"),
     ("chave de API (sk-)", rb"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"),
     ("chave de acesso AWS (AKIA)", rb"(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"),

@@ -11,6 +11,9 @@ export const ALLOWED_STATUSES = Object.freeze([
   'cancelado',
 ]);
 
+// Prazo de SLA, em horas, por severidade.
+export const SLA_HOURS = Object.freeze({ critica: 4, alta: 8, media: 24, baixa: 48 });
+
 export const ALLOWED_TRANSITIONS = Object.freeze({
   aberto: Object.freeze(['em_diagnostico', 'em_reparo', 'cancelado']),
   em_diagnostico: Object.freeze(['em_reparo', 'aguardando_peca', 'cancelado']),

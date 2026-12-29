@@ -2,10 +2,9 @@
 // passem nas verificações do SQLite e respeitem as regras de negócio.
 // O arquivo é tratado como não confiável.
 
-import { ALLOWED_TRANSITIONS } from '../domain/ticket-workflow.js';
+import { ALLOWED_TRANSITIONS, SLA_HOURS } from '../domain/ticket-workflow.js';
 
 const HEADER = 'SQLite format 3\u0000';
-const MAX_SLA_HOURS = 720;
 
 const select = (db, sql) => db.exec(sql)[0]?.values ?? [];
 
@@ -54,14 +53,14 @@ function checkBusinessRules(db) {
 
   const tickets = select(
     db,
-    `SELECT id, codigo, status, sla_horas, aberto_em, atualizado_em, resolvido_em, fechado_em
+    `SELECT id, codigo, status, severidade, sla_horas, aberto_em, atualizado_em, resolvido_em, fechado_em
      FROM tickets`,
   );
-  for (const [id, code, status, slaHours, openedAt, updatedAt, resolvedAt, closedAt] of tickets) {
+  for (const [id, code, status, severity, slaHours, openedAt, updatedAt, resolvedAt, closedAt] of tickets) {
     const problem =
-      slaHours > 0 && slaHours <= MAX_SLA_HOURS
+      slaHours === SLA_HOURS[severity]
         ? historyProblem({ status, openedAt, updatedAt, resolvedAt, closedAt }, histories.get(id) ?? [])
-        : `tem SLA fora da faixa de 1 a ${MAX_SLA_HOURS} horas`;
+        : `tem SLA de ${slaHours} h, diferente das ${SLA_HOURS[severity]} h da severidade`;
     if (problem) throw new Error(`O ticket ${code} ${problem}.`);
   }
 

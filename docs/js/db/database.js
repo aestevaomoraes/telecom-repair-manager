@@ -1,11 +1,11 @@
 // Único ponto de acesso ao SQLite. Não toca no DOM: SQL, armazenamento e
 // leitura de arquivos são recebidos de fora (o que também permite testar no Node).
 
-import { buildStatusTransition, isSchemaTimestamp } from '../domain/ticket-workflow.js';
+import { SLA_HOURS, buildStatusTransition, isSchemaTimestamp } from '../domain/ticket-workflow.js';
 import { openBackup } from './backup-validation.js';
 import { StaleDataError } from './storage.js';
 
-export const SLA_HOURS = Object.freeze({ critica: 4, alta: 8, media: 24, baixa: 48 });
+export { SLA_HOURS };
 
 const nowIsoUtc = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 

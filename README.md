@@ -30,7 +30,7 @@ ativos e técnicos em telecomunicações. O banco é um SQLite que roda e fica n
 - HTML5, CSS3 e JavaScript com ES Modules, sem framework e sem etapa de build.
 - SQLite WASM ([`sql.js`](https://github.com/sql-js/sql.js)), persistido em `IndexedDB`.
 - [`Chart.js`](https://www.chartjs.org/) para os gráficos.
-- Service Worker "rede primeiro", com caminhos relativos `./`.
+- Service Worker "cache primeiro" com cache versionado, e caminhos relativos `./`.
 - Bibliotecas versionadas em `docs/vendor/` (licença MIT), sem CDN.
 
 ```text
@@ -51,7 +51,7 @@ tests/              testes Node.js e Python
 | `AGENTS.md` + `CLAUDE.md` | fonte única de regras para os agentes de código |
 | `scripts/pre-commit` (via `core.hooksPath`) | bloqueia dados brutos, bancos, `design/`, segredos e JSON inválido |
 | `schema.sql` | contrato único, com `CHECK`, gatilhos e chaves estrangeiras |
-| Testes | 97 em Node.js e 19 em Python |
+| Testes | 106 em Node.js e 19 em Python |
 | GitHub Actions | auditoria do histórico, conferência da base semente, testes e deploy do Pages |
 | OpenAI Codex | revisão independente (somente leitura), com os achados corrigidos em seguida |
 
