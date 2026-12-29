@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 
 import { openDatabase } from '../docs/js/db/database.js';
+import { StaleDataError } from '../docs/js/db/storage.js';
 import { buildTimeSeries, latestDate } from '../docs/js/domain/timeseries.js';
 
 const initSqlJs = createRequire(import.meta.url)('../docs/vendor/sql-wasm.js');
@@ -13,11 +14,15 @@ const NOW = '2027-01-01T10:00:00Z';
 function memoryStorage() {
   const storage = {
     bytes: undefined,
+    current: 0,
     fail: false,
-    load: async () => storage.bytes,
-    save: async (bytes) => {
+    load: async () => (storage.bytes ? { bytes: storage.bytes, revision: storage.current } : null),
+    revision: async () => storage.current,
+    save: async (bytes, expected) => {
       if (storage.fail) throw new Error('cota excedida');
+      if (expected !== storage.current) throw new StaleDataError();
       storage.bytes = bytes;
+      return ++storage.current;
     },
   };
   return storage;

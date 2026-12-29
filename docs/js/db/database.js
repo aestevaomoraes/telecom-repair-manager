@@ -2,6 +2,8 @@
 // leitura de arquivos são recebidos de fora (o que também permite testar no Node).
 
 import { buildStatusTransition, isSchemaTimestamp } from '../domain/ticket-workflow.js';
+import { openBackup } from './backup-validation.js';
+import { StaleDataError } from './storage.js';
 
 export const SLA_HOURS = Object.freeze({ critica: 4, alta: 8, media: 24, baixa: 48 });
 
@@ -35,10 +37,30 @@ function friendly(error) {
   return error instanceof Error ? error : new Error(message);
 }
 
-export async function openDatabase({ SQL, storage, loadText, clock = nowIsoUtc }) {
+export async function openDatabase({
+  SQL, storage, loadText, clock = nowIsoUtc, onSaved = () => {}, onStale = () => {},
+}) {
   let db;
   let savedBytes;
+  let revision = 0;
+  let stale = false;
   let queue = Promise.resolve();
+
+  // Outra aba salvou: esta passa a recusar gravações até ser recarregada.
+  function setStale() {
+    if (stale) return;
+    stale = true;
+    onStale();
+  }
+
+  function enqueue(run) {
+    const next = queue.then(() => {
+      if (stale) throw new StaleDataError();
+      return run();
+    });
+    queue = next.catch(() => {});
+    return next;
+  }
 
   const enableForeignKeys = (target) => target.run('PRAGMA foreign_keys = ON;');
 
@@ -77,8 +99,28 @@ export async function openDatabase({ SQL, storage, loadText, clock = nowIsoUtc }
     const bytes = db.export();
     // export() do sql.js fecha e reabre o banco: o PRAGMA volta a OFF.
     enableForeignKeys(db);
-    await storage.save(bytes);
+    try {
+      revision = await storage.save(bytes, revision);
+    } catch (error) {
+      if (error instanceof StaleDataError) setStale();
+      throw error;
+    }
     savedBytes = bytes;
+    onSaved(revision);
+  }
+
+  // Troca o banco inteiro; o atual só é descartado depois que o novo foi salvo.
+  async function replace(next) {
+    const previous = db;
+    db = next;
+    try {
+      await persist();
+    } catch (error) {
+      db = previous;
+      next.close();
+      throw error;
+    }
+    previous.close();
   }
 
   function openBytes(bytes) {
@@ -114,23 +156,37 @@ export async function openDatabase({ SQL, storage, loadText, clock = nowIsoUtc }
       } catch (error) {
         db.close();
         db = openBytes(savedBytes);
+        if (error instanceof StaleDataError) throw error;
         throw new Error(`Não foi possível salvar no navegador; alteração desfeita. ${error.message}`);
       }
       return result;
     };
-    const next = queue.then(run);
-    queue = next.catch(() => {});
-    return next;
+    return enqueue(run);
+  }
+
+  function adopt(stored) {
+    db = openBytes(stored.bytes);
+    savedBytes = stored.bytes;
+    revision = stored.revision;
   }
 
   const stored = await storage.load();
   if (stored) {
-    db = openBytes(stored);
-    savedBytes = stored;
+    adopt(stored);
   } else {
     db = await createFromSeed();
-    await persist();
+    try {
+      await persist();
+    } catch (error) {
+      if (!(error instanceof StaleDataError)) throw error;
+      // Outra aba criou a base ao mesmo tempo: usa a dela.
+      db.close();
+      stale = false;
+      adopt(await storage.load());
+    }
   }
+
+  const validated = async (bytes) => openBackup(SQL, bytes, await loadText('schema.sql'));
 
   return {
     query: rows,
@@ -296,24 +352,39 @@ export async function openDatabase({ SQL, storage, loadText, clock = nowIsoUtc }
     // Cópia binária do último estado salvo.
     exportBytes: () => savedBytes.slice(),
 
-    // Só substitui o banco atual depois que a semente carregou por completo.
-    reset() {
-      const run = async () => {
-        const next = await createFromSeed();
-        const previous = db;
-        db = next;
-        try {
-          await persist();
-        } catch (error) {
-          db = previous;
-          next.close();
-          throw error;
-        }
-        previous.close();
-      };
-      const done = queue.then(run);
-      queue = done.catch(() => {});
-      return done;
+    isStale: () => stale,
+
+    // Aviso de outra aba (BroadcastChannel).
+    notifyRevision(remote) {
+      if (remote > revision) setStale();
     },
+
+    // Conferência ao voltar para a aba, caso o aviso tenha se perdido.
+    checkStale() {
+      const run = async () => {
+        if ((await storage.revision()) !== revision) setStale();
+        return stale;
+      };
+      const next = queue.then(run);
+      queue = next.catch(() => {});
+      return next;
+    },
+
+    // Confere o arquivo sem alterar nada e devolve as contagens.
+    async inspectBackup(bytes) {
+      const candidate = await validated(bytes);
+      try {
+        const names = ['tickets', 'reparos', 'ativos', 'pops', 'tecnicos'];
+        return Object.fromEntries(
+          names.map((name) => [name, candidate.exec(`SELECT count(*) FROM ${name}`)[0].values[0][0]]),
+        );
+      } finally {
+        candidate.close();
+      }
+    },
+
+    restore: (bytes) => enqueue(async () => replace(await validated(bytes))),
+
+    reset: () => enqueue(async () => replace(await createFromSeed())),
   };
 }

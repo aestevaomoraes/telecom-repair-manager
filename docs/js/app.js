@@ -1,7 +1,9 @@
 import { openDatabase } from './db/database.js';
 import { indexedDbStorage } from './db/storage.js';
+import { createTabSync } from './db/tab-sync.js';
+import { renderBackup } from './ui/backup.js';
 import { destroyCharts, renderDashboard } from './ui/dashboard.js';
-import { html, mount, toast } from './ui/dom.js';
+import { html, mount } from './ui/dom.js';
 import { renderRegistry } from './ui/registry.js';
 import { renderRepairs } from './ui/repairs.js';
 import { renderTickets } from './ui/tickets.js';
@@ -20,43 +22,6 @@ const view = document.getElementById('view');
 const layout = document.getElementById('layout');
 const menuButton = document.getElementById('menu');
 const dialog = document.getElementById('dialog');
-
-function renderBackup(target, store) {
-  mount(
-    target,
-    html`<section class="card backup">
-        <h2>Exportar banco</h2>
-        <p>Baixa o banco SQLite atual deste navegador em um arquivo <code>.db</code>.</p>
-        <button class="btn btn-primary" data-export>Exportar .db</button>
-      </section>
-      <section class="card backup">
-        <h2>Restaurar a base semente</h2>
-        <p>Apaga tudo o que foi registrado neste navegador e recarrega os dados sintéticos. Exporte antes, se quiser guardar.</p>
-        <button class="btn btn-danger" data-reset>Resetar base</button>
-      </section>`,
-  );
-  target.querySelector('[data-export]').onclick = () => {
-    const url = URL.createObjectURL(new Blob([store.exportBytes()], { type: 'application/vnd.sqlite3' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `telecom-repair-${new Date().toISOString().slice(0, 10)}.db`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-  const reset = target.querySelector('[data-reset]');
-  reset.onclick = async () => {
-    if (!window.confirm('Apagar os dados deste navegador e voltar à base semente?')) return;
-    reset.disabled = true;
-    try {
-      await store.reset();
-      toast('Base semente restaurada.');
-    } catch (error) {
-      toast(error.message, true);
-    } finally {
-      reset.disabled = false;
-    }
-  };
-}
 
 function navigate(store) {
   const name = location.hash.replace(/^#\/?/, '');
@@ -95,7 +60,19 @@ try {
   const SQL = await window.initSqlJs({
     locateFile: (file) => new URL(`../vendor/${file}`, import.meta.url).href,
   });
-  const store = await openDatabase({ SQL, storage: indexedDbStorage, loadText });
+  let store;
+  const tabs = createTabSync((revision) => store?.notifyRevision(revision));
+  store = await openDatabase({
+    SQL,
+    storage: indexedDbStorage,
+    loadText,
+    onSaved: (revision) => tabs.announce(revision),
+    onStale: () => (document.getElementById('stale').hidden = false),
+  });
+  document.getElementById('reload').onclick = () => location.reload();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') store.checkStale().catch(console.error);
+  });
   window.addEventListener('hashchange', () => navigate(store));
   navigate(store);
 } catch (error) {
@@ -105,4 +82,10 @@ try {
     html`<section class="card"><h2>Não foi possível abrir o banco</h2><p>${error.message}</p>
       <p class="muted">Sirva a pasta docs/ por HTTP (não abra o arquivo direto do disco).</p></section>`,
   );
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .register(new URL('../service-worker.js', import.meta.url))
+    .catch((error) => console.warn('Modo offline indisponível:', error.message));
 }

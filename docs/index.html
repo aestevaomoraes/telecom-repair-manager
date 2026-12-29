@@ -6,7 +6,10 @@
   <!-- Nada é carregado de fora: o app é 100% local. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
   <title>Telecom Repair Manager</title>
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#263544">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
@@ -31,6 +34,10 @@
         <h1 id="page-title">Dashboard</h1>
         <span class="muted">Dados sintéticos · armazenados neste navegador</span>
       </header>
+      <div id="stale" class="stale" role="alert" hidden>
+        <span>Os dados foram alterados em outra aba. Esta está desatualizada e não grava.</span>
+        <button class="btn" id="reload">Recarregar</button>
+      </div>
       <main id="view"><p class="muted">Carregando banco de dados…</p></main>
     </div>
   </div>

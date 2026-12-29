@@ -137,3 +137,10 @@ fieldset { border: 1px solid var(--line); border-radius: 6px; }
   .kpis { grid-template-columns: minmax(0, 1fr); }
   .dialog-body, .material-form { grid-template-columns: minmax(0, 1fr); }
 }
+
+.stale {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+  padding: 10px 24px; background: #fef3c7; color: #78350f; border-bottom: 1px solid #f59e0b;
+}
+.stale[hidden] { display: none; }
+
